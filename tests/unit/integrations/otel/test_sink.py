@@ -91,6 +91,20 @@ class RaisingOnEnd(SpanProcessor):
         raise RuntimeError(f"exporter said {MARKER}")
 
 
+def conduit_log_text(caplog: pytest.LogCaptureFixture) -> str:
+    """Conduit's own log records, rendered with any exception text.
+
+    The OpenTelemetry SDK (1.46 onwards) logs an exception a span processor raises, with its
+    message, through its own logger; only conduit's records are held to the no-content rule.
+    """
+    formatter = logging.Formatter()
+    return "\n".join(
+        formatter.format(record)
+        for record in caplog.records
+        if record.name == "conduit" or record.name.startswith("conduit.")
+    )
+
+
 def at(ms: float) -> datetime:
     return T0 + timedelta(milliseconds=ms)
 
@@ -961,7 +975,7 @@ class TestLifecycle:
             await target.emit(run_started(0))
             await target.emit(run_finished(5))  # ending the run span raises in on_end
         assert "RuntimeError" in caplog.text
-        assert MARKER not in caplog.text
+        assert MARKER not in conduit_log_text(caplog)
         assert target.open_spans == 0
 
     async def test_a_failing_handler_is_logged_over_a_failing_span_end(
@@ -978,7 +992,7 @@ class TestLifecycle:
         with caplog.at_level(logging.WARNING, logger="conduit.integrations.otel"):
             await target.emit(run_finished(5))  # the run span's end and the latency both fail
         assert "run_finished: ValueError" in caplog.text
-        assert MARKER not in caplog.text
+        assert MARKER not in conduit_log_text(caplog)
         assert target.open_spans == 0
 
     async def test_concurrent_runs_keep_their_spans_apart(self, telemetry: Telemetry) -> None:

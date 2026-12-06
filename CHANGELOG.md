@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- OpenTelemetry sink tests no longer fail on opentelemetry-sdk 1.46, which logs span processor errors itself (test change only).
+
 ## [0.1.0] - 2026-11-21
 
 First release. 0.1.0 is 0.1.0rc7 released as final, with no change to the code. The sections below record each pre-release on the way to it.
