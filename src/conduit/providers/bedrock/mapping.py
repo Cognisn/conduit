@@ -8,6 +8,12 @@ dropped first, since a cache read still finds the longest prefix ending at a lat
 one. Bedrock processes cache points in the order tools, system, messages. Amazon Nova
 takes cache points in system and messages only, so a Nova request never gets one after
 its tools.
+Nova also refuses one in a message that holds ``toolUse`` or ``toolResult`` (a live
+probe against ``amazon.nova-lite-v1:0``, recorded beside ``NO_TOOL_MESSAGE_CACHE_POINT``),
+so for Nova a breakpoint that would land there moves to the end of the nearest earlier
+message with neither, or is dropped if none exists or that message already ends in a
+point. The move happens before the limit of four is counted. Every other model maps as
+before.
 
 Tool use and streaming: a few models (``NO_STREAMING_TOOL_USE``, from the Bedrock user
 guide's client-side tool use page) refuse tools on ConverseStream, so the provider sends
@@ -105,6 +111,13 @@ NO_STREAMING_TOOL_USE = frozenset(
 #: Model families whose cache points go in system and messages only (Amazon Nova's
 #: model cards: "Fields that accept prompt cache checkpoints: system and messages").
 NO_TOOL_CACHE_POINT = ("amazon.nova-",)
+#: Model families that refuse a cache point in a message holding ``toolUse`` or
+#: ``toolResult`` (a live Converse probe against ``amazon.nova-lite-v1:0``, 7 December
+#: 2026: "extraneous key [cachePoint] is not permitted" at the end of a ``toolUse``
+#: message and anywhere in a ``toolResult`` message; the Bedrock prompt caching page names
+#: only the fields, not the content types). The same Nova ids as ``NO_TOOL_CACHE_POINT``,
+#: matched on the base model id.
+NO_TOOL_MESSAGE_CACHE_POINT = ("amazon.nova-",)
 #: Model ids whose replies carry reasoning as ``<thinking>`` spans in the text.
 THINKING_TAG_MODELS = ("amazon.nova-",)
 THINKING_OPEN = "<thinking>"
@@ -215,6 +228,46 @@ def caches_tools(model: str) -> bool:
     return not base_model_id(model).startswith(NO_TOOL_CACHE_POINT)
 
 
+def caches_tool_messages(model: str) -> bool:
+    """Whether ``model`` accepts a cache point in a message holding tool use or results."""
+    return not base_model_id(model).startswith(NO_TOOL_MESSAGE_CACHE_POINT)
+
+
+def _holds_tool_content(message: Message) -> bool:
+    return any(isinstance(b, ToolUseBlock | ToolResultBlock) for b in message.content)
+
+
+def _relocate_breakpoints(messages: Sequence[Message]) -> tuple[Message, ...]:
+    """``messages`` with no breakpoint in a message that holds tool use or tool results.
+
+    Such a breakpoint moves to the end of the nearest earlier message with neither, which
+    keeps the cached prefix as long as the model allows; with none, or where that message
+    already ends in a breakpoint, it is dropped. Other breakpoints stay where they are.
+    """
+    out = list(messages)
+    for index, message in enumerate(out):
+        if not _holds_tool_content(message):
+            continue
+        carried = any(isinstance(b, CacheBreakpoint) for b in message.content)
+        if not carried:
+            continue
+        out[index] = message.model_copy(
+            update={
+                "content": tuple(b for b in message.content if not isinstance(b, CacheBreakpoint))
+            }
+        )
+        for earlier in range(index - 1, -1, -1):
+            target = out[earlier]
+            if _holds_tool_content(target) or not target.content:
+                continue
+            if not isinstance(target.content[-1], CacheBreakpoint):
+                out[earlier] = target.model_copy(
+                    update={"content": (*target.content, CacheBreakpoint())}
+                )
+            break
+    return tuple(out)
+
+
 class _CachePoints:
     """Hands out cache points in processing order, keeping only the last four."""
 
@@ -318,6 +371,8 @@ def build_converse_request(request: ModelRequest, *, prompt_caching: bool) -> di
     if request.output_schema is not None:
         # Structured output is not mapped to Converse yet; refuse rather than ignore it.
         raise ProviderError(ProviderFailure.REJECTED)
+    if prompt_caching and not caches_tool_messages(request.model):
+        request = request.model_copy(update={"messages": _relocate_breakpoints(request.messages)})
     points = _CachePoints(request, enabled=prompt_caching)
     params: dict[str, Any] = {"modelId": request.model}
     # Processing order is tools, system, messages, so cache points are taken in that order.

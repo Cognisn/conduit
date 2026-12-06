@@ -202,7 +202,7 @@ conduit cannot filter everything botocore logs. When botocore refreshes temporar
 
 ### Other settings
 
-`endpoint_url` replaces the regional endpoint (an interface VPC endpoint, say; https only). `connect_timeout_s`, `read_timeout_s` and `max_attempts` set botocore's client configuration. Cache breakpoints become Converse cache points where the catalogue says the model supports prompt caching.
+`endpoint_url` replaces the regional endpoint (an interface VPC endpoint, say; https only). `connect_timeout_s`, `read_timeout_s` and `max_attempts` set botocore's client configuration. Cache breakpoints become Converse cache points where the catalogue says the model supports prompt caching. Amazon Nova takes cache points in `system` and `messages` only (Amazon's prompt caching page), and refuses one in any message that holds a tool call or tool results (a live Converse probe against `amazon.nova-lite-v1:0`: "extraneous key [cachePoint] is not permitted"). For Nova, a breakpoint that would land in such a message, such as the one ending a turn of tool results, moves to the end of the nearest earlier message with neither, so the cached prefix is kept as far as Nova allows. If there is no such message, or it already ends in a cache point, the breakpoint is dropped. The limit of four is counted after the move. Claude and every other model on Bedrock send their cache points where the breakpoints are.
 
 ## Claude through Bedrock's mantle endpoint
 
