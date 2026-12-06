@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Amazon Nova on Bedrock no longer receives a cache point in a message holding tool use or tool results; the breakpoint moves to the nearest earlier message that takes one (or is dropped), so Nova tool turns succeed with prompt caching on.
 - OpenTelemetry sink tests no longer fail on opentelemetry-sdk 1.46, which logs span processor errors itself (test change only).
 
 ## [0.1.0] - 2026-11-21
