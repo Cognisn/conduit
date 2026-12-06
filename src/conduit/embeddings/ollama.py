@@ -7,13 +7,16 @@ cannot route texts elsewhere, and no redirect is followed).
 
 A batch is sent as one request per ``MAX_TEXTS`` texts (``{"model", "input", "truncate":
 false, "options": {"num_ctx"}}``), each with ``request.timeout_s`` as its timeout.
-``truncate`` is false, so a text longer than the context is refused (``REJECTED``)
-rather than embedded cut short. ``num_ctx`` is the settings' value, or the catalogue
-entry's ``context_window``, as for chat. Usage is the sum of ``prompt_eval_count``.
-Ollama's API takes ``dimensions``, but whether a model honours it depends on the model,
-so a shorter length is not offered; the model's own is always used.
+``truncate`` is false, so a text longer than the context is refused
+(``CONTEXT_OVERFLOW``) rather than embedded cut short. ``num_ctx`` is the settings'
+value, or the catalogue entry's ``context_window``, as for chat. Usage is the sum of
+``prompt_eval_count``. Ollama's API takes ``dimensions``, but whether a model honours
+it depends on the model, so a shorter length is not offered; the model's own is always
+used.
 
-Any status but 200 is a failure (classified as the chat adapter does). Errors are
+Any status but 200 is a failure (classified as the chat adapter does). The body of a
+refusal goes, unread, to ``failure_for_response``, which recognises the context-length
+refusal and keeps nothing from it. Errors are
 recognised by class name, so this module imports no HTTP library; each becomes
 ``ProviderError(failure)``, raised after its handler, so it has no cause and no context.
 """
@@ -35,7 +38,7 @@ from conduit.core.provider import (
 from conduit.core.settings import ProviderSettings
 from conduit.embeddings._common import batches, read_count, read_vector
 from conduit.providers.ollama import OllamaFactory, OllamaSettings
-from conduit.providers.ollama.mapping import failure_for_status
+from conduit.providers.ollama.mapping import failure_for_response
 
 EMBED_PATH = "/api/embed"
 #: Texts per request.
@@ -109,6 +112,8 @@ class OllamaEmbedder(BaseEmbeddingProvider):
             if response.status_code == 200:
                 with contextlib.suppress(ValueError):
                     payload = response.json()
+            else:
+                payload = response.content  # a refusal's raw body, for its classifier only
             return response.status_code, payload
         # Raised after the handler: httpx's error is neither cause nor context.
         raise ProviderError(failure)
@@ -123,7 +128,7 @@ class OllamaEmbedder(BaseEmbeddingProvider):
                 embed_body(request.model, batch, num_ctx), request.timeout_s
             )
             if status != 200:
-                raise ProviderError(failure_for_status(status))
+                raise ProviderError(failure_for_response(status, payload))
             read = read_embed(payload, len(batch))
             if read is None:
                 raise ProviderError(ProviderFailure.PROTOCOL)
