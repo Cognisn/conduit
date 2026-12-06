@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `ProviderFailure.CONTEXT_OVERFLOW` (`context_overflow`), for a provider's refusal of a prompt longer than the model's context window (#1). It is recognised for Anthropic and Claude in Microsoft Foundry ("prompt is too long", on a call or as a stream error event), Claude through bedrock-mantle, Amazon Bedrock on a call or a stream (Claude, Amazon Nova, Mistral, the vLLM-served families and gpt-oss), Titan embeddings, OpenAI, X.AI and Microsoft Foundry (`context_length_exceeded`), and Ollama embeddings. Gemini and Ollama chat report no such refusal and stay `rejected`.
+- Only a client error is an overflow, never a 429, 5xx, timeout or broken stream. Every other refusal, an output-limit refusal included, stays `rejected`, and the provider's message is read only to choose the class and is never kept.
+- The integration guide documents the class and a trim-and-retry recipe, and the providers guide gains a "Context-window refusals" section.
+- `tests/live/test_context_overflow.py` checks each provider live.
+
 ### Fixed
 
 - Amazon Nova on Bedrock no longer receives a cache point in a message holding tool use or tool results; the breakpoint moves to the nearest earlier message that takes one (or is dropped), so Nova tool turns succeed with prompt caching on.
