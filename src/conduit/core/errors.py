@@ -21,6 +21,7 @@ class ProviderFailure(StrEnum):
     REJECTED = "rejected"  # the provider refused the request (bad request, auth, model)
     REFUSED = "refused"  # the model declined to answer (safety refusal, guardrail)
     PROTOCOL = "protocol"  # the stream broke conduit's event contract
+    CONTEXT_OVERFLOW = "context_overflow"  # refused: the prompt exceeds the context window
 
 
 class ProviderError(ConduitError):

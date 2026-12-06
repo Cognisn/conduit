@@ -26,7 +26,9 @@ reaches a log, an exception or an event.
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
+import re
 from collections.abc import Callable
 from typing import Any
 
@@ -159,6 +161,34 @@ def failure_for_status(status: int) -> ProviderFailure:
     if status == 429 or status >= 500:
         return ProviderFailure.UNAVAILABLE
     return ProviderFailure.REJECTED
+
+
+# Ollama's refusal of an input longer than the context length, which /api/embed sends
+# with 400 when the request sets "truncate": false ("Returns error if false and context
+# length is exceeded": https://github.com/ollama/ollama/blob/main/docs/api.md, "Generate
+# Embeddings"; the text is in server/routes.go). /api/chat drops the oldest messages to
+# fit instead (server/prompt.go), so a chat call reports no refusal.
+_OVERFLOW_PATTERN = re.compile(r"\bthe input length exceeds the context length\b", re.IGNORECASE)
+
+
+def failure_for_response(status: int, body: object) -> ProviderFailure:
+    """The failure class for an HTTP error from Ollama, given its raw body.
+
+    The body is read only here, only on a refusal (a 4xx that is not 408 or 429), and
+    only to recognise a context-length refusal as ``CONTEXT_OVERFLOW``; nothing from it
+    is kept or returned.
+    """
+    failure = failure_for_status(status)
+    if failure is not ProviderFailure.REJECTED or not 400 <= status < 500:
+        return failure
+    message: object = None
+    if isinstance(body, bytes):
+        with contextlib.suppress(ValueError):
+            data = json.loads(body)
+            message = data.get("error") if isinstance(data, dict) else None
+    if isinstance(message, str) and _OVERFLOW_PATTERN.search(message):
+        return ProviderFailure.CONTEXT_OVERFLOW
+    return failure
 
 
 def _count(data: dict[str, Any], key: str) -> int:

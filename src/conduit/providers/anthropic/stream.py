@@ -157,7 +157,8 @@ class _Translator:
         if kind == "error":
             error = event.get("error")
             error_type = error.get("type") if isinstance(error, Mapping) else None
-            raise ProviderError(failure_for_stream_error(error_type))
+            message = error.get("message") if isinstance(error, Mapping) else None
+            raise ProviderError(failure_for_stream_error(error_type, message))
         if kind == "message_start":
             if self.started:
                 raise _broken()
