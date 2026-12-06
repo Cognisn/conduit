@@ -74,6 +74,9 @@ _OVERFLOW_PATTERNS = tuple(
         r"\bmaximum context length is \d+ tokens\b",
         # OpenAI gpt-oss.
         r"\binput length \(\d+\) exceeds model's maximum context length\b",
+        # Amazon Titan Text Embeddings, over its token limit. Its character limit is a
+        # schema check ("Malformed input request: expected maxLength") and stays REJECTED.
+        r"\btoo many input tokens\b",
     )
 )
 

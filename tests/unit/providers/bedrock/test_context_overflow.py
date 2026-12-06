@@ -48,7 +48,16 @@ FAMILIES = [
     f"The model returned the following errors: ErrorEvent {{ error: APIError {{ type: "
     f'"BadRequestError", code: Some(400), message: "Input length (133000) exceeds model\'s '
     f'maximum context length (131072).", param: None }} }} {MARKER}',
+    # Titan Text Embeddings V2, over its token limit but under its character limit.
+    f"400 Bad Request: Too many input tokens. Max input tokens: 8192, request input token "
+    f"count: 24001 {MARKER}",
 ]
+#: Bedrock's schema check on an embedding model's input length in characters: generic
+#: request validation, so it stays REJECTED.
+SCHEMA_LENGTH = (
+    f"Malformed input request: expected maxLength: 50000, actual: 120000, please reformat "
+    f"your input and try again. {MARKER}"
+)
 #: Bedrock's own output-limit refusal, the same for every family the probe tried.
 BEDROCK_OUTPUT_LIMIT = (
     f"The maximum tokens you requested exceeds the model limit of 64000. Try again with a "
@@ -67,8 +76,9 @@ class TestFamilies:
             ProviderFailure.UNAVAILABLE
         )
 
-    def test_bedrocks_own_output_limit_refusal_stays_rejected(self) -> None:
-        assert classify(ClientError("ValidationException", 400, BEDROCK_OUTPUT_LIMIT)) is (
+    @pytest.mark.parametrize("message", [BEDROCK_OUTPUT_LIMIT, SCHEMA_LENGTH])
+    def test_output_limit_and_schema_refusals_stays_rejected(self, message: str) -> None:
+        assert classify(ClientError("ValidationException", 400, message)) is (
             ProviderFailure.REJECTED
         )
 
