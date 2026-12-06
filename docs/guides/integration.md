@@ -702,9 +702,72 @@ finally:
 
 ## Errors
 
-Every conduit error is a `ConduitError`. Start-up refusals are `ConfigurationError`s: `SettingsRefused`, `UndeclaredModel`, `CapabilityRefused`, `ResidencyRefused` and `AssignmentRefused`. A provider failure is a `ProviderError` with a normalised `ProviderFailure`: `unavailable` (connection failure, throttling, a server error), `timeout`, `rejected` (a bad request, authentication or an unknown model), `refused` (the model declined) or `protocol` (the stream broke conduit's event contract).
+Every conduit error is a `ConduitError`. Start-up refusals are `ConfigurationError`s: `SettingsRefused`, `UndeclaredModel`, `CapabilityRefused`, `ResidencyRefused` and `AssignmentRefused`. A provider failure is a `ProviderError` with a normalised `ProviderFailure`: `unavailable` (connection failure, throttling, a server error), `timeout`, `rejected` (a bad request, authentication or an unknown model), `context_overflow` (the provider refused the prompt as longer than the model's context window), `refused` (the model declined) or `protocol` (the stream broke conduit's event contract). An agent run that fails on a model call ends with `RunFailure.MODEL_FAILED` and the call's class in `RunResult.provider_failure`.
 
 conduit errors never chain the exception they replace: `__cause__` and `__context__` are both `None`, so an SDK's message, a request body or a credential cannot reach a log through a traceback. Messages name fields, models and classes, never values. Cancellation always propagates unchanged.
+
+### Trimming and retrying on a context overflow
+
+`context_overflow` is the one rejection a product can recover from by changing the conversation: drop or summarise the oldest turns and send it again, once. conduit does not do this itself; neither the runner nor the compactor retries. [Providers](providers.md#context-window-refusals) lists how each provider's refusal is recognised. Where a provider's refusal is not recognised, it stays `rejected`.
+
+Never retry any other `rejected` failure this way. A bad request, a failed authentication or an unknown model fails again however short the conversation is, and a request whose output budget alone is over the model's limit stays `rejected` too, because trimming the history cannot fix it.
+
+```python
+from conduit import ModelResponse, ProviderError, ProviderFailure, TaskBinding, ToolResultBlock
+
+
+def starts_a_turn(message: Message) -> bool:
+    """A user message that is not tool results, so no tool call is cut from its result."""
+    return message.role == "user" and not any(
+        isinstance(block, ToolResultBlock) for block in message.content
+    )
+
+
+def drop_oldest_turns(history: list[Message]) -> list[Message]:
+    """The newer half of the conversation, starting at a user turn."""
+    kept = history[len(history) // 2 :]
+    while len(kept) > 1 and not starts_a_turn(kept[0]):
+        kept = kept[1:]
+    return kept
+
+
+async def complete_trimming_once(binding: TaskBinding, history: list[Message]) -> ModelResponse:
+    try:
+        return await binding.provider.complete(binding.request(messages=history))
+    except ProviderError as error:
+        if error.failure is not ProviderFailure.CONTEXT_OVERFLOW:
+            raise  # trimming cannot fix a bad request, a credential or an unknown model
+    return await binding.provider.complete(binding.request(messages=drop_oldest_turns(history)))
+
+
+async def ask_with_history() -> ModelResponse:
+    runtime = await start(
+        settings,
+        task_classes=[TRIAGE],
+        factories=[StubFactory()],
+        secrets=LiteralSecretResolver({}),
+    )
+    try:
+        history = [
+            Message.user("Which hosts answered on 198.51.100.0/24?"),
+            Message.assistant("Three of them."),
+            Message.user("Which of those run a mail server?"),
+            Message.assistant("One: mail.example.net."),
+            Message.user("Summarise what we found."),
+        ]
+        return await complete_trimming_once(runtime.for_task("triage"), history)
+    finally:
+        await runtime.aclose()
+
+
+assert asyncio.run(ask_with_history()).text == "Summarise what we found."
+assert [m.role for m in drop_oldest_turns([Message.user("a"), Message.assistant("b")] * 3)] == [
+    "user",
+    "assistant",
+]
+```
+
+A product running its own agent loop does the same around each model call, or, with `AgentRunner`, starts a new run on the shorter history when a run ends with `provider_failure` `context_overflow`. Summarising the dropped turns with a compaction strategy keeps more of what they held than dropping them outright.
 
 ## Logging
 

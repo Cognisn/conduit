@@ -496,6 +496,32 @@ This covers ordinary exceptions. Cancellation, `KeyboardInterrupt` and other `Ba
 
 The guard cannot stop a library logging its own arguments before it fails. botocore's signer, for example, logs the canonical request (with the AWS access key id and any session token) at DEBUG when conduit presigns a short-term Bedrock key. Keep SDK loggers above DEBUG in production.
 
+## Context-window refusals
+
+A provider that refuses a prompt because it is longer than the model's context window raises `ProviderError` with `ProviderFailure.CONTEXT_OVERFLOW` (`context_overflow`). Every other refusal stays `rejected`. [Integration](integration.md#trimming-and-retrying-on-a-context-overflow) shows how a product can trim and retry once.
+
+Each adapter's error module recognises the refusal by the provider's error code where it has one. Otherwise it compares the provider's message with a fixed, narrow, case-insensitive pattern. The patterns are named once per module, with their source. The message is read only inside the error module, to choose the class: it never reaches the error, a log or an event. The class is chosen only for a client error (a 4xx or the provider's equivalent). It is never chosen for a 429, a 5xx, a timeout, a throttle or a broken stream, whatever the message says. A refusal of the requested output alone (an output budget over the model's limit) stays `rejected` wherever the provider's text tells the two apart, because trimming the history cannot fix it.
+
+| Provider | Recognised by |
+|---|---|
+| Amazon Bedrock (Converse and ConverseStream) | `ValidationException`, on a call or as a stream event, whose text is the model family's own refusal. Claude: "prompt is too long". Amazon Nova: "Input Tokens Exceeded". Mistral and the families Bedrock serves through vLLM (Qwen, DeepSeek): "maximum context length is N tokens". OpenAI gpt-oss: "Input length (N) exceeds model's maximum context length". Bedrock's own output-limit refusal ("The maximum tokens you requested exceeds the model limit") stays `rejected`. |
+| Bedrock embeddings | Titan Text Embeddings: "Too many input tokens". An input over a model's character limit fails Bedrock's schema check ("Malformed input request: expected maxLength") and stays `rejected`. |
+| Claude through bedrock-mantle | As Anthropic, through the same classifier. |
+| Anthropic and Claude in Microsoft Foundry | 400 `invalid_request_error` with "prompt is too long", on a call or as a stream `error` event. The output-limit refusal has other text and stays `rejected`; 413 `request_too_large` (the request's size in bytes) stays `rejected`. |
+| OpenAI, X.AI and Microsoft Foundry (OpenAI v1) | The error code `context_length_exceeded` on a 4xx other than 408 and 429. The message is not read. |
+| Ollama embeddings | `/api/embed` is sent `truncate: false`, so an input over the context length is refused with 400 and "the input length exceeds the context length". |
+
+Not recognised, so these stay as they are:
+
+- **Ollama chat.** Ollama drops the oldest messages to fit `num_ctx` and answers, so there is no refusal to recognise. A conversation longer than `num_ctx` loses its oldest turns without notice; set `num_ctx` to the window the product's conversations need.
+- **Gemini.** The Gemini API documents no error code or text for a prompt over the window. A refusal stays `rejected`.
+- **X.AI**, unless it sends OpenAI's `context_length_exceeded` code. X.AI documents no code or text of its own.
+- **Bedrock model families not listed above.** They are recognised only if their text matches one of the patterns; otherwise their refusal stays `rejected`.
+
+Some models never refuse. On Claude 4.5 and later, a prompt that fits but leaves too little room for `max_output_tokens` is accepted and stops early with the provider's stop reason `model_context_window_exceeded`, on the Anthropic API and on Bedrock alike. conduit reports that stop as `StopReason.MAX_TOKENS`: it is a stop, not an error.
+
+`tests/live/test_context_overflow.py` checks each provider live: an over-long synthetic prompt, on a call and on a stream, must raise `context_overflow`.
+
 ## Writing a provider adapter
 
 A product can add an adapter of its own by giving the registry a `ProviderFactory`: a `kind`, a `settings_model` (a subclass of `ProviderSettings`, whose credential fields must be typed `SecretRef`), `create_client(settings, secrets)` and `create_provider(name, settings, client, *, catalogue=None)`. Only the registry calls `create_client`, and every provider it builds is wrapped in metering, so calls through the adapter get admission checks, residency, usage events and capture enforcement like any other. Subclass `BaseProvider` and implement `stream`; declare the adapter's models in a catalogue overlay under its kind.
