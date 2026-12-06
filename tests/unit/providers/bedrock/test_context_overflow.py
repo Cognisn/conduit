@@ -2,8 +2,8 @@
 
 Bedrock refuses with ``ValidationException`` (400), on a call or as a
 ``validationException`` event in a stream, and passes the model provider's own text
-through. The text recognised is Anthropic's "prompt is too long" (Claude on Bedrock).
-Messages here are synthetic, in that shape. Nothing else becomes CONTEXT_OVERFLOW:
+through. The texts recognised are those a live probe showed for each model family.
+Messages here are synthetic, in those shapes. Nothing else becomes CONTEXT_OVERFLOW:
 another validation error, an output-limit refusal, overflow-like text under another
 code, a 429, a 5xx or a timeout. The text is read only in the error module.
 """
@@ -28,6 +28,63 @@ MARKER = "SECRET-MARKER"
 TOO_LONG = f"prompt is too long: 200001 tokens > 200000 maximum {MARKER}"
 OUTPUT_LIMIT = f"The maximum tokens you requested exceeds the model limit of 4096 {MARKER}"
 OTHER = f"A conversation must start with a user message. {MARKER}"
+
+
+#: One synthetic refusal per model family, in the shape a live probe showed (7 December
+#: 2026, ap-southeast-2): Claude, Nova, Mistral, the vLLM-served families (Qwen,
+#: DeepSeek) and gpt-oss. Bedrock prefixes each with "The model returned the following
+#: errors: ".
+FAMILIES = [
+    f"The model returned the following errors: prompt is too long: 200100 tokens > 200000 "
+    f"maximum {MARKER}",
+    f"The model returned the following errors: Input Tokens Exceeded: Number of input tokens "
+    f"exceeds maximum length. Please update the input to try again. {MARKER}",
+    f"The model returned the following errors: This model's maximum context length is 32000 "
+    f"tokens. Please reduce the length of the prompt {MARKER}",
+    f"The model returned the following errors: ErrorEvent {{ error: APIError {{ type: "
+    f'"BadRequestError", code: Some(400), message: "This model\'s maximum context length is '
+    f"40960 tokens. However, you requested 16 output tokens and your prompt contains at "
+    f'least 40961 input tokens {MARKER}" }} }}',
+    f"The model returned the following errors: ErrorEvent {{ error: APIError {{ type: "
+    f'"BadRequestError", code: Some(400), message: "Input length (133000) exceeds model\'s '
+    f'maximum context length (131072).", param: None }} }} {MARKER}',
+]
+#: Bedrock's own output-limit refusal, the same for every family the probe tried.
+BEDROCK_OUTPUT_LIMIT = (
+    f"The maximum tokens you requested exceeds the model limit of 64000. Try again with a "
+    f"maximum tokens value that is lower than 64000. {MARKER}"
+)
+
+
+class TestFamilies:
+    @pytest.mark.parametrize("message", FAMILIES)
+    def test_each_familys_refusal_is_an_overflow(self, message: str) -> None:
+        assert classify(ClientError("ValidationException", 400, message)) is OVERFLOW
+
+    @pytest.mark.parametrize("message", FAMILIES)
+    def test_each_familys_text_on_a_server_error_is_unavailable(self, message: str) -> None:
+        assert classify(ClientError("ValidationException", 500, message)) is (
+            ProviderFailure.UNAVAILABLE
+        )
+
+    def test_bedrocks_own_output_limit_refusal_stays_rejected(self) -> None:
+        assert classify(ClientError("ValidationException", 400, BEDROCK_OUTPUT_LIMIT)) is (
+            ProviderFailure.REJECTED
+        )
+
+    @pytest.mark.parametrize(
+        "message",
+        [
+            "Input is too long for requested model.",
+            "The context length of this model is unknown.",
+            "maximum context length",
+            "Input length exceeds the limit.",
+        ],
+    )
+    def test_near_misses_stay_rejected(self, message: str) -> None:
+        assert classify(ClientError("ValidationException", 400, message)) is (
+            ProviderFailure.REJECTED
+        )
 
 
 class TestClassification:

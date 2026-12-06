@@ -56,14 +56,26 @@ _TIMEOUT_CODES = frozenset({"modeltimeout"})
 
 #: The code a context-window refusal comes with, normalised as above.
 _OVERFLOW_CODE = "validation"
-# Context-window refusals, as Bedrock passes on the model provider's own text. Bedrock
-# documents ValidationException (400) and no text for it
-# (https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html#API_runtime_Converse_Errors)
-# and refers Claude's requirements to Anthropic's documentation
-# (https://docs.aws.amazon.com/bedrock/latest/userguide/inference-api-restrictions.html):
-# "prompt is too long", on every Claude model
-# (https://platform.claude.com/docs/en/build-with-claude/context-windows).
-_OVERFLOW_PATTERNS = (re.compile(r"\bprompt is too long\b", re.IGNORECASE),)
+# Context-window refusals, as Bedrock passes on the model's own text ("The model returned
+# the following errors: ..."). Bedrock documents ValidationException (400) and no text
+# for it (https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html#API_runtime_Converse_Errors),
+# so each pattern was confirmed by a live probe of Converse with a synthetic over-long
+# prompt (7 December 2026, ap-southeast-2), and Bedrock's own output-limit refusal ("The
+# maximum tokens you requested exceeds the model limit") matches none of them.
+_OVERFLOW_PATTERNS = tuple(
+    re.compile(pattern, re.IGNORECASE)
+    for pattern in (
+        # Claude, as Anthropic documents it for every model
+        # (https://platform.claude.com/docs/en/build-with-claude/context-windows).
+        r"\bprompt is too long\b",
+        # Amazon Nova.
+        r"\binput tokens exceeded\b",
+        # Mistral, and the families served through vLLM (Qwen, DeepSeek).
+        r"\bmaximum context length is \d+ tokens\b",
+        # OpenAI gpt-oss.
+        r"\binput length \(\d+\) exceeds model's maximum context length\b",
+    )
+)
 
 
 def _overflow(error: BaseException) -> bool:
